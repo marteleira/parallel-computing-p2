@@ -4,8 +4,14 @@
 #include <iostream>
 #include "project.h"
 
-__global__ static void gelu_forward_kernel(float* out, const float* inp, int N) {
+#define SQRT__2_DIV_PI 0.7978845608f
 
+
+__global__ static void gelu_forward_kernel(float* out, const float* inp, int N) {
+    if (const unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < N) {
+        const float x = inp[i];
+        out[i] = x * 0.5f * (1.0f + tanhf(SQRT__2_DIV_PI * (x + 0.044715f * x * x * x)));
+    }
 }
 
 void gelu_forward(const int version, float* d_out, const float* d_inp, const int N) {
@@ -14,7 +20,7 @@ void gelu_forward(const int version, float* d_out, const float* d_inp, const int
 
     switch (version) {
         case 1:
-            gelu_forward_kernel<<<grid, block>>>(d_out, d_inp, N);
+            gelu_forward_kernel <<<grid, block>>>(d_out, d_inp, N);
             break;
 
         default:

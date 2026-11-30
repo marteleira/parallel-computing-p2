@@ -16,6 +16,47 @@
 
 __global__ static void attention_forward_kernel(float* out, const float* q, const float* k,
                                            const float* v, int B, int T, int NH, int HS) {
+    extern __shared__ float shared_mem[];
+    float* scores = shared_mem + threadIdx.x * T;
+
+    int C = NH * HS;
+    float scale = 1.0f / std::sqrt(static_cast<float>(HS));
+
+    const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int total = B * NH * T;
+
+    if (idx < total) {
+        int t = idx % T;
+        int h = (idx / T) % NH;
+        int b = idx / (T * NH);
+
+        const float* qt = q + (static_cast<std::size_t>(b) * T + t) * C + static_cast<std::size_t>(h) * HS;
+
+        float maxv = -1e30f;
+        for (int t2 = 0; t2 <= t; t2++) {
+            const float* kt2 = k + (static_cast<std::size_t>(b) * T + t2) * C + static_cast<std::size_t>(h) * HS;
+            float dot = 0.0f;
+            for (int s = 0; s < HS; s++) dot += qt[s] * kt2[s];
+            dot *= scale;
+            scores[t2] = dot;
+            if (dot > maxv) maxv = dot;
+        }
+        float sum = 0.0f;
+        for (int t2 = 0; t2 <= t; t2++) {
+            float e = std::exp(scores[t2] - maxv);
+            scores[t2] = e;
+            sum += e;
+        }
+        for (int t2 = 0; t2 <= t; t2++) scores[t2] /= sum;
+
+        float* ot = out + (static_cast<std::size_t>(b) * T + t) * C + static_cast<std::size_t>(h) * HS;
+        for (int s = 0; s < HS; s++) ot[s] = 0.0f;
+        for (int t2 = 0; t2 <= t; t2++) {
+            const float* vt2 = v + (static_cast<std::size_t>(b) * T + t2) * C + static_cast<std::size_t>(h) * HS;
+            float w = scores[t2];
+            for (int s = 0; s < HS; s++) ot[s] += w * vt2[s];
+        }
+    }
 }
 
 
@@ -27,12 +68,12 @@ void attention_forward(const int version, float* d_out, const float* d_q, const 
         std::exit(1);
     }
     const int total = B * NH * T;
-    const int block = 128;  // TODO: test with other values
+    const int block = 8;  // TODO: test with other values
     int grid = (total + block - 1) / block;
 
     switch (version) {
         case 1:
-            attention_forward_kernel<<<grid, block>>>(d_out, d_q, d_k, d_v, B, T, NH, HS);
+            attention_forward_kernel<<<grid, block, block * T * sizeof(float)>>>(d_out, d_q, d_k, d_v, B, T, NH, HS);
             break;
 
         default:

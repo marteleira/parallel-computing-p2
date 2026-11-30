@@ -10,7 +10,20 @@
 
 
 __global__ static void softmax_forward_kernel(float* out, const float* inp, int rows, int C) {
+    if (const unsigned r = blockDim.x * blockIdx.x + threadIdx.x; r < rows) {
+        const float* x = inp + r * C;
+        float* y = out + r * C;
 
+        float maxv = x[0];
+        for (int c = 1; c < C; c++) if (x[c] > maxv) maxv = x[c];
+        float sum = 0.0f;
+        for (int c = 0; c < C; c++) {
+            float e = std::exp(x[c] - maxv);
+            y[c] = e;
+            sum += e;
+        }
+        for (int c = 0; c < C; c++) y[c] /= sum;
+    }
 }
 
 void softmax_forward(const int version, float* d_out, const float* d_inp, const int rows, const int C) {
