@@ -11,13 +11,14 @@ __global__ static void residual_forward_kernel(float* out, const float* a, const
 }
 
 
-void residual_forward(const int version, float* d_out, const float* d_a, const float* d_b, const int N) {
+void residual_forward(const int version, float* d_out, const float* d_a, const float* d_b, const int N,
+                      cudaStream_t stream) {
     constexpr int block = 256; // TODO: test with other values
     const int grid = (N + block - 1) / block;
 
     switch (version) {
         case 1:
-            residual_forward_kernel<<<grid, block>>>(d_out, d_a, d_b, N);
+            residual_forward_kernel<<<grid, block, 0, stream>>>(d_out, d_a, d_b, N);
             break;
 
         default:

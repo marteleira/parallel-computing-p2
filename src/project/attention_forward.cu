@@ -61,7 +61,8 @@ __global__ static void attention_forward_kernel(float* out, const float* q, cons
 
 
 void attention_forward(const int version, float* d_out, const float* d_q, const float* d_k,
-                        const float* d_v, const int B, const int T, const int NH, const int HS) {
+                        const float* d_v, const int B, const int T, const int NH, const int HS,
+                        cudaStream_t stream) {
     if (T > MAX_T) {
         std::cerr << "attention_forward: T=" << T << " exceeds MAX_T=" << MAX_T
                   << ", bump MAX_T in attention_forward.cu" << std::endl;
@@ -73,7 +74,7 @@ void attention_forward(const int version, float* d_out, const float* d_q, const 
 
     switch (version) {
         case 1:
-            attention_forward_kernel<<<grid, block, block * T * sizeof(float)>>>(d_out, d_q, d_k, d_v, B, T, NH, HS);
+            attention_forward_kernel<<<grid, block, block * T * sizeof(float), stream>>>(d_out, d_q, d_k, d_v, B, T, NH, HS);
             break;
 
         default:

@@ -1,6 +1,8 @@
 #ifndef COMPAR2627_TRANSFORMER_CUDA_H
 #define COMPAR2627_TRANSFORMER_CUDA_H
 
+#include <cuda_runtime.h>
+
 #ifdef CHECK
 #include <cstdlib>
 #include <iostream>
@@ -35,20 +37,20 @@ int check_tensor(const float* actual, const float* expected, int n,
 // a main() into the assembled pipeline via `make assemble` -- see the
 // Makefile and assemble/block_forward.cu.
 
-void gelu_forward(int version, float* d_out, const float* d_inp, int N);
+void gelu_forward(int version, float* d_out, const float* d_inp, int N, cudaStream_t stream = 0);
 
-void residual_forward(int version, float* d_out, const float* d_a, const float* d_b, int N);
+void residual_forward(int version, float* d_out, const float* d_a, const float* d_b, int N, cudaStream_t stream = 0);
 
 void layernorm_forward(int version, float* d_out, const float* d_inp,
                         const float* d_weight, const float* d_bias,
-                        int rows, int C, float eps);
+                        int rows, int C, float eps, cudaStream_t stream = 0);
 
-void softmax_forward(int version, float* d_out, const float* d_inp, int rows, int C);
+void softmax_forward(int version, float* d_out, const float* d_inp, int rows, int C, cudaStream_t stream = 0);
 
 // q, k, v, d_out: device pointers, layout [B, T, NH, HS] contiguous
 // (== [B, T, C] with C = NH*HS). T must not exceed MAX_T in
 // attention_forward.cu (bump it there if you need a longer sequence).
 void attention_forward(int version, float* d_out, const float* d_q, const float* d_k,
-                        const float* d_v, int B, int T, int NH, int HS);
+                        const float* d_v, int B, int T, int NH, int HS, cudaStream_t stream = 0);
 
 #endif //COMPAR2627_TRANSFORMER_CUDA_H

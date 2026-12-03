@@ -9,12 +9,15 @@
 // project.h. Once you've implemented and validated your optimized kernels
 // individually, swap them in here by changing the version argument.
 //
-// Usage: block_forward [version] [gpu|cpu]
+// Usage: block_forward [version] [gpu|cpu] [nstreams]
 //   version  kernel version passed to every launcher (default 1)
 //   gpu      (default) time the GPU forward pass, then check its output
 //            against the CPU reference chain (the check is not timed)
 //   cpu      time the CPU reference chain only (the baseline for speedups)
+//   nstreams 0 (default): original pipeline with default stream and synchronous QKV split
+//            N >= 1: pipeline split by batch over N CUDA streams with async copies
 
+#include <vector>
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -172,11 +175,89 @@ static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, con
     residual_forward(version, b.resid2, b.resid1, b.ffn2_out, ROWS * C);
 }
 
+// Same computation as gpu_forward, chunked over the nstreams created
+// Returns without synchronizing (the callers must synchronize)
+static void gpu_forward_streams(int version, const Params &d, const GpuBuffers &b, int nstreams,
+                                const float *h_x = nullptr, float *h_out = nullptr) {
+
+    auto streams = std::vector<cudaStream_t>(nstreams);
+    auto handles = std::vector<cublasHandle_t>(nstreams);
+    for (int i = 0; i < nstreams; i++) {
+        CUDA_CHECK(cudaStreamCreate(&streams[i]));
+        cublasCreate(&handles[i]);
+        cublasSetStream(handles[i], streams[i]);
+    }
+
+    for (int i = 0; i < nstreams; i++) {
+
+        const int b0 = i * B / nstreams, b1 = (i + 1) * B / nstreams;
+        const int nb = b1 - b0, rows = nb * T;
+        if (nb == 0) continue;
+        const std::size_t r0 = static_cast<std::size_t>(b0) * T;
+        cudaStream_t st = streams[i];
+        cublasHandle_t cb = handles[i];
+
+        const float *x = d.x + r0 * C;
+        float *ln1_out = b.ln1_out + r0 * C, *qkv = b.qkv + r0 * 3 * C;
+        float *q = b.q + r0 * C, *k = b.k + r0 * C, *v = b.v + r0 * C;
+        float *attn_out = b.attn_out + r0 * C, *attn_proj_out = b.attn_proj_out + r0 * C;
+        float *resid1 = b.resid1 + r0 * C, *ln2_out = b.ln2_out + r0 * C;
+        float *ffn1_out = b.ffn1_out + r0 * FFN, *gelu_out = b.gelu_out + r0 * FFN;
+        float *ffn2_out = b.ffn2_out + r0 * C, *resid2 = b.resid2 + r0 * C;
+
+        if (h_x)
+            CUDA_CHECK(cudaMemcpyAsync(d.x + r0 * C, h_x + r0 * C, rows * C * sizeof(float),
+                                       cudaMemcpyHostToDevice, st));
+        layernorm_forward(version, ln1_out, x, d.ln1_w, d.ln1_b, rows, C, EPS, st);
+        linear_forward_cublas(cb, qkv, ln1_out, d.qkv_w, rows, C, 3 * C);
+        CUDA_CHECK(cudaMemcpy2DAsync(q, C * sizeof(float), qkv + 0 * C, 3 * C * sizeof(float),
+                                     C * sizeof(float), rows, cudaMemcpyDeviceToDevice, st));
+        CUDA_CHECK(cudaMemcpy2DAsync(k, C * sizeof(float), qkv + 1 * C, 3 * C * sizeof(float),
+                                     C * sizeof(float), rows, cudaMemcpyDeviceToDevice, st));
+        CUDA_CHECK(cudaMemcpy2DAsync(v, C * sizeof(float), qkv + 2 * C, 3 * C * sizeof(float),
+                                     C * sizeof(float), rows, cudaMemcpyDeviceToDevice, st));
+
+        attention_forward(version, attn_out, q, k, v, nb, T, NH, HS, st);
+        linear_forward_cublas(cb, attn_proj_out, attn_out, d.attn_proj_w, rows, C, C);
+        residual_forward(version, resid1, x, attn_proj_out, rows * C, st);
+        layernorm_forward(version, ln2_out, resid1, d.ln2_w, d.ln2_b, rows, C, EPS, st);
+        linear_forward_cublas(cb, ffn1_out, ln2_out, d.ffn1_w, rows, C, FFN);
+        gelu_forward(version, gelu_out, ffn1_out, rows * FFN, st);
+        linear_forward_cublas(cb, ffn2_out, gelu_out, d.ffn2_w, rows, FFN, C);
+        residual_forward(version, resid2, resid1, ffn2_out, rows * C, st);
+
+        if (h_out)
+            CUDA_CHECK(cudaMemcpyAsync(h_out + r0 * C, resid2, rows * C * sizeof(float),
+                                       cudaMemcpyDeviceToHost, st));
+    }
+}
+
+// Measures the runtime (ms) of f in GPU_REPS runs (after one untimed warmup)
+template<typename F>
+static float time_gpu(F f) {
+    f();
+    CUDA_CHECK(cudaDeviceSynchronize());
+    cudaEvent_t start, stop;
+    CUDA_CHECK(cudaEventCreate(&start));
+    CUDA_CHECK(cudaEventCreate(&stop));
+    CUDA_CHECK(cudaEventRecord(start));
+    for (int i = 0; i < GPU_REPS; i++) f();
+    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+    float ms = 0;
+    CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));
+    CUDA_CHECK(cudaEventDestroy(start));
+    CUDA_CHECK(cudaEventDestroy(stop));
+    return ms / GPU_REPS;
+}
+
 // Copies the inputs to the device, times the GPU forward pass and copies
-// the result back into `out` (ROWS*C floats). The timed region is the
+// the result back into `out` (ROWS*C floats). The main timed region is the
 // forward pass only (device input -> device output): allocation, the
 // host<->device transfers and the warm-up pass are excluded.
-static void run_gpu(int version, const Params &h, float *out) {
+// if nstreams == 0 runs the original gpu_forward, otherwise gpu_forward_streams
+//Also prints with/without the H2D and D2H overhead
+static void run_gpu(int version, int nstreams, const Params &h, float *out) {
     Params d{
         to_device(h.x, ROWS * C),
         to_device(h.ln1_w, C),
@@ -193,25 +274,36 @@ static void run_gpu(int version, const Params &h, float *out) {
     cublasHandle_t cublas;
     cublasCreate(&cublas);
 
-    // Warm-up (untimed).
-    gpu_forward(version, cublas, d, b);
-    CUDA_CHECK(cudaDeviceSynchronize());
+    auto forward = [&] {
+        nstreams == 0 ? gpu_forward(version, cublas, d, b) : gpu_forward_streams(version, d, b, nstreams);
+    };
 
-    cudaEvent_t start, stop;
-    CUDA_CHECK(cudaEventCreate(&start));
-    CUDA_CHECK(cudaEventCreate(&stop));
-    CUDA_CHECK(cudaEventRecord(start));
-    for (int i = 0; i < GPU_REPS; i++) gpu_forward(version, cublas, d, b);
-    CUDA_CHECK(cudaEventRecord(stop));
-    CUDA_CHECK(cudaEventSynchronize(stop));
-    float ms = 0;
-    CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));
-    printf("GPU (version %d): %.4f ms/forward pass (avg over %d)\n", version, ms / GPU_REPS, GPU_REPS);
+    const float ms = time_gpu(forward);
+    printf("GPU (version %d, with %d streams): %.4f ms/forward pass (avg over %d)\n",
+           version, nstreams, ms, GPU_REPS);
 
-    CUDA_CHECK(cudaMemcpy(out, b.resid2, ROWS * C * sizeof(float), cudaMemcpyDeviceToHost));
+    // Run
+    float *h_x, *h_out;
+    CUDA_CHECK(cudaMallocHost(&h_x, ROWS * C * sizeof(float)));
+    CUDA_CHECK(cudaMallocHost(&h_out, ROWS * C * sizeof(float)));
+    std::copy_n(h.x, ROWS * C, h_x);
 
-    CUDA_CHECK(cudaEventDestroy(start));
-    CUDA_CHECK(cudaEventDestroy(stop));
+    const float ms_e2e = time_gpu([&] {
+        if (nstreams == 0) {
+            CUDA_CHECK(cudaMemcpy(d.x, h_x, ROWS * C * sizeof(float), cudaMemcpyHostToDevice));
+            gpu_forward(version, cublas, d, b);
+            CUDA_CHECK(cudaMemcpy(h_out, b.resid2, ROWS * C * sizeof(float), cudaMemcpyDeviceToHost));
+        }
+        else gpu_forward_streams(version, d, b, nstreams, h_x, h_out);
+    });
+    printf("GPU (version %d, %d streams): %.4f ms/forward pass including H2D/D2H transfers (avg over %d)\n",
+           version, nstreams, ms_e2e, GPU_REPS);
+
+    // Check the e2e output
+    std::copy_n(h_out, ROWS * C, out);
+    CUDA_CHECK(cudaFreeHost(h_x));
+    CUDA_CHECK(cudaFreeHost(h_out));
+
     cublasDestroy(cublas);
     free_gpu_buffers(b);
     float *params[] = {
@@ -264,16 +356,18 @@ static void cpu_forward(const Params &h, float *out) {
 }
 
 static void usage(const char *prog) {
-    std::cerr << "Usage: " << prog << " [version] [gpu|cpu]" << std::endl;
+    std::cerr << "Usage: " << prog << " [version] [gpu|cpu] [nstreams]" << std::endl;
     std::exit(1);
 }
 
 int main(int argc, char **argv) {
-    if (argc > 3) usage(argv[0]);
+    if (argc > 4) usage(argv[0]);
     const int version = (argc > 1) ? std::stoi(argv[1]) : 1;
     std::string device = (argc > 2) ? argv[2] : "gpu";
     std::transform(device.begin(), device.end(), device.begin(), ::tolower);
     if (device != "gpu" && device != "cpu") usage(argv[0]);
+    const int nstreams = (argc > 3) ? std::stoi(argv[3]) : 0;
+    if (nstreams < 0 || nstreams > B) usage(argv[0]);
 
     // Keep the pipeline inputs reproducible; the fixed seed is intentional.
     std::srand(1234); // NOLINT(cert-msc51-cpp)
@@ -290,7 +384,7 @@ int main(int argc, char **argv) {
     }
     else {
         float *gpu_out = host_alloc(ROWS * C);
-        run_gpu(version, h, gpu_out);
+        run_gpu(version, nstreams, h, gpu_out);
 
         // Correctness check against the CPU reference (untimed).
         // Looser tolerance than the per-kernel tests (1e-3/1e-4): floating-point
