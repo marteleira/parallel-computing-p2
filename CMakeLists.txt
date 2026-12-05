@@ -30,7 +30,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
 # Common compiler flags and include directories
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -O3")
 
-include_directories(include)
+include_directories(include ${CUDAToolkit_INCLUDE_DIRS})
 
 ##############################################################
 # Reference implementation

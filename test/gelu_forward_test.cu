@@ -50,3 +50,8 @@ TEST(Gelu, V1) {
     constexpr auto version = 1;
     gelue_test(version);
 }
+
+TEST(Gelu, V2) {
+    constexpr auto version = 2;
+    gelue_test(version);
+}
