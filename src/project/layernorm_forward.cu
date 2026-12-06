@@ -29,7 +29,49 @@ __global__ static void layernorm_forward_kernel(float* out, const float* inp,
     }
 }
 
+// Sum a warp (32 thread)
+__device__ static inline float warp_sum(float v) {
+    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffff, v, off);
+    return v;
+}
 
+// Sum across the block (block multiple of 32)
+__device__ static inline float block_sum(float v) {
+    __shared__ float warp_sums[32];
+    const unsigned lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    v = warp_sum(v);
+
+    //one thread per warp
+    if (lane == 0) warp_sums[warp] = v;
+    __syncthreads();
+
+    //One thread per warp sums the results(all on the first warp)
+    v = warp_sum(lane < blockDim.x / 32 ? warp_sums[lane] : 0.0f);
+    __syncthreads();
+
+    return v;
+}
+
+__global__ static void layernorm_forward_kernel_v2(float* out, const float* inp,
+                                                   const float* weight, const float* bias,
+                                                   int C, float eps) {
+    const float* x = inp + blockIdx.x * C;
+    float* y = out + blockIdx.x * C;
+    float sum = 0.0f;
+
+    for (int c = threadIdx.x; c < C; c += blockDim.x) sum += x[c];
+    const float mean = block_sum(sum) / static_cast<float>(C);
+
+    float sq = 0.0f;
+    for (int c = threadIdx.x; c < C; c += blockDim.x) {
+        const float d = x[c] - mean;
+        sq += d * d;
+    }
+    const float rstd = rsqrtf(block_sum(sq) / static_cast<float>(C) + eps);
+
+    for (int c = threadIdx.x; c < C; c += blockDim.x)
+        y[c] = (x[c] - mean) * rstd * weight[c] + bias[c];
+}
 
 void layernorm_forward(const int version, float* d_out, const float* d_inp,
                         const float* d_weight, const float* d_bias,
@@ -40,6 +82,12 @@ void layernorm_forward(const int version, float* d_out, const float* d_inp,
             int block = 128;
             int grid = (rows + block - 1) / block;
             layernorm_forward_kernel<<<grid, block, 0, stream>>>(d_out, d_inp, d_weight, d_bias, rows, C, eps);
+            break;
+        }
+
+        case 2: {
+            constexpr int block = 128;
+            layernorm_forward_kernel_v2<<<rows, block, 0, stream>>>(d_out, d_inp, d_weight, d_bias, C, eps);
             break;
         }
 
