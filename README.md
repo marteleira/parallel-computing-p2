@@ -30,7 +30,7 @@ Note: time in milliseconds
 #### Notes
 - The gelu and residual kernels are limited by the memory bandwith, so theres no perceptible diffrences
 
-- On the attention kernel, the TILE is the number of thread perblock and the number of keys on each tile, for example with TILEs of 128 would be needed 64KB of shared memory, the limit if 48.
+- On the attention kernel, the TILE is the number of thread perblock and the number of keys on each tile, for example with TILEs of 128 would be needed 64KB of shared memory, the limit is 48.
 
 
 ### Kernels V1 vs V2
@@ -72,5 +72,5 @@ Note: time in milliseconds
 | GPU v2, without streams | 0.473 | 1240x |
 | **GPU v2, with 2 streams** | **0.392** | **1497x** |
 
-The best configuration on this CPU was the v2 with 2 streams (witch is ~4.2x faster than the initial GPU pipeline).
+The best configuration on this CPU was the v2 with 2 streams (wich is ~4.6x faster than the initial GPU pipeline).
 
