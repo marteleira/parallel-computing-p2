@@ -6,6 +6,10 @@
 
 #define SQRT__2_DIV_PI 0.7978845608f
 
+#ifndef GELU_BLOCK_V2
+#define GELU_BLOCK_V2 256
+#endif
+
 __device__ static inline float gelu(float x) {
     return 0.5f * x * (1.0f + tanhf(SQRT__2_DIV_PI * (x + 0.044715f * x * x* x)));
 }
@@ -46,7 +50,7 @@ void gelu_forward(const int version, float* d_out, const float* d_inp, const int
             break;
 
         case 2:
-            gelu_forward_kernel_v2 <<<(N + 4 * block - 1) / (4 * block), block, 0, stream>>>(d_out, d_inp, N);
+            gelu_forward_kernel_v2 <<<(N + 4 * GELU_BLOCK_V2 - 1) / (4 * GELU_BLOCK_V2), GELU_BLOCK_V2, 0, stream>>>(d_out, d_inp, N);
             break;
 
         default:

@@ -7,6 +7,11 @@
 #include <iostream>
 #include "project.h"
 
+// must be a multiple of 32 (block_sum)
+#ifndef LAYERNORM_BLOCK_V2
+#define LAYERNORM_BLOCK_V2 128
+#endif
+
 __global__ static void layernorm_forward_kernel(float* out, const float* inp,
                                            const float* weight, const float* bias,
                                            int rows, int C, float eps) {
@@ -86,7 +91,7 @@ void layernorm_forward(const int version, float* d_out, const float* d_inp,
         }
 
         case 2: {
-            constexpr int block = 128;
+            constexpr int block = LAYERNORM_BLOCK_V2;
             layernorm_forward_kernel_v2<<<rows, block, 0, stream>>>(d_out, d_inp, d_weight, d_bias, C, eps);
             break;
         }

@@ -60,7 +60,10 @@ __global__ static void attention_forward_kernel(float* out, const float* q, cons
 }
 
 //version with shared-memory tiling
-#define TILE 32
+// queries per block (= threads per block) and keys per sharedmem tile
+#ifndef TILE
+#define TILE 64
+#endif
 
 template <int HS>
 __global__ static void attention_forward_kernel_v2(float* out, const float* q, const float* k,

@@ -175,19 +175,15 @@ static void gpu_forward(int version, cublasHandle_t cublas, const Params &d, con
     residual_forward(version, b.resid2, b.resid1, b.ffn2_out, ROWS * C);
 }
 
-// Same computation as gpu_forward, chunked over the nstreams created
+// Same computation as gpu_forward, chunked by batch over the given streams
+// needs one cuBLAS handle bound to each stream
+//The streams are created once by the caller and reused across calls
 // Returns without synchronizing (the callers must synchronize)
-static void gpu_forward_streams(int version, const Params &d, const GpuBuffers &b, int nstreams,
+static void gpu_forward_streams(int version, const Params &d, const GpuBuffers &b,
+                                const std::vector<cudaStream_t> &streams,
+                                const std::vector<cublasHandle_t> &handles,
                                 const float *h_x = nullptr, float *h_out = nullptr) {
-
-    auto streams = std::vector<cudaStream_t>(nstreams);
-    auto handles = std::vector<cublasHandle_t>(nstreams);
-    for (int i = 0; i < nstreams; i++) {
-        CUDA_CHECK(cudaStreamCreate(&streams[i]));
-        cublasCreate(&handles[i]);
-        cublasSetStream(handles[i], streams[i]);
-    }
-
+    const int nstreams = static_cast<int>(streams.size());
     for (int i = 0; i < nstreams; i++) {
 
         const int b0 = i * B / nstreams, b1 = (i + 1) * B / nstreams;
@@ -274,8 +270,16 @@ static void run_gpu(int version, int nstreams, const Params &h, float *out) {
     cublasHandle_t cublas;
     cublasCreate(&cublas);
 
+    auto streams = std::vector<cudaStream_t>(nstreams);
+    auto handles = std::vector<cublasHandle_t>(nstreams);
+    for (int i = 0; i < nstreams; i++) {
+        CUDA_CHECK(cudaStreamCreate(&streams[i]));
+        cublasCreate(&handles[i]);
+        cublasSetStream(handles[i], streams[i]);
+    }
+
     auto forward = [&] {
-        nstreams == 0 ? gpu_forward(version, cublas, d, b) : gpu_forward_streams(version, d, b, nstreams);
+        nstreams == 0 ? gpu_forward(version, cublas, d, b) : gpu_forward_streams(version, d, b, streams, handles);
     };
 
     const float ms = time_gpu(forward);
@@ -294,7 +298,7 @@ static void run_gpu(int version, int nstreams, const Params &h, float *out) {
             gpu_forward(version, cublas, d, b);
             CUDA_CHECK(cudaMemcpy(h_out, b.resid2, ROWS * C * sizeof(float), cudaMemcpyDeviceToHost));
         }
-        else gpu_forward_streams(version, d, b, nstreams, h_x, h_out);
+        else gpu_forward_streams(version, d, b, streams, handles, h_x, h_out);
     });
     printf("GPU (version %d, %d streams): %.4f ms/forward pass including H2D/D2H transfers (avg over %d)\n",
            version, nstreams, ms_e2e, GPU_REPS);
@@ -303,6 +307,12 @@ static void run_gpu(int version, int nstreams, const Params &h, float *out) {
     std::copy_n(h_out, ROWS * C, out);
     CUDA_CHECK(cudaFreeHost(h_x));
     CUDA_CHECK(cudaFreeHost(h_out));
+
+    //Destroy the streams and handles
+    for (int i = 0; i < nstreams; i++) {
+        cublasDestroy(handles[i]);
+        CUDA_CHECK(cudaStreamDestroy(streams[i]));
+    }
 
     cublasDestroy(cublas);
     free_gpu_buffers(b);

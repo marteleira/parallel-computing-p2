@@ -4,6 +4,10 @@
 #include <iostream>
 #include "project.h"
 
+#ifndef RESIDUAL_BLOCK_V2
+#define RESIDUAL_BLOCK_V2 256
+#endif
+
 __global__ static void residual_forward_kernel(float* out, const float* a, const float* b, int N) {
     if (const unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < N) {
         out[i] = a[i] + b[i];
@@ -34,7 +38,7 @@ void residual_forward(const int version, float* d_out, const float* d_a, const f
             break;
 
         case 2:
-            residual_forward_kernel_v2<<<(N + 4 * block - 1) / (4 * block), block, 0, stream>>>(d_out, d_a, d_b, N);
+            residual_forward_kernel_v2<<<(N + 4 * RESIDUAL_BLOCK_V2 - 1) / (4 * RESIDUAL_BLOCK_V2), RESIDUAL_BLOCK_V2, 0, stream>>>(d_out, d_a, d_b, N);
             break;
 
         default:

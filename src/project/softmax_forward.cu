@@ -8,6 +8,11 @@
 #include <iostream>
 #include "project.h"
 
+// must be a multiple of 32 (one warp per row)
+#ifndef SOFTMAX_BLOCK_V2
+#define SOFTMAX_BLOCK_V2 512
+#endif
+
 
 __global__ static void softmax_forward_kernel(float* out, const float* inp, int rows, int C) {
     if (const unsigned r = blockDim.x * blockIdx.x + threadIdx.x; r < rows) {
@@ -79,7 +84,7 @@ void softmax_forward(const int version, float* d_out, const float* d_inp, const 
         }
 
         case 2: {
-            constexpr int block = 128; // 4 warps = 4 rows per block
+            constexpr int block = SOFTMAX_BLOCK_V2; //one warp per row
             constexpr int rows_per_block = block / 32;
             const int grid = (rows + rows_per_block - 1) / rows_per_block;
             softmax_forward_kernel_v2<<<grid, block, 0, stream>>>(d_out, d_inp, rows, C);
