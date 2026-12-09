@@ -9,33 +9,41 @@
 
 
 \begin{document}
-\title{SIG Proceedings Paper in LaTeX Format}
+\title{GPU-Accelerated Transformer Inference in CUDA}
 
 
-\author{Firstname Lastname}
-\email{email@domain.com}
+\author{Pedro Marteleira}
+\email{p211175@campus.fct.unl.pt}
 
 \author{Firstname Lastname}
 \email{email@domain.com}
 
 
 \begin{abstract}
-This paper provides a sample of a \LaTeX\ document which conforms,
-somewhat loosely, to the formatting guidelines for
-ACM SIG Proceedings.\footnote{This is an abstract footnote}
+In this work, we optimized the five custom operation of a GPT-2 style transformer block foward pass (LayerNorm, causal self-
+attention, Softmax, residual addition and GELU), initially as very straightfoward CUDA kernels, and then as optimized versions.
+The optimized Layer-Norm, Softmax and attention kernels are around 12–14× faster than the straightfoward implementations, mainly because they distribute the reduction into many threads that colaborate on each others and read memory in a unified/coalesced way,
+while the element-wise kernels (GELU and residual addition) only gained about ~7\% speedup due to the memory bandwidth limit, and splitting the complete block into two CUDA streams "hides" the most host-device memory transfers.
+The final pipeline that executes in 0.39ms is ~4.6x faster than the straightfoward implementation and about 1500x faster than the original CPU single-threaded reference.
 \end{abstract}
 
 % We no longer use \terms command
 %\terms{Theory}
 
-\keywords{ACM proceedings}
+\keywords{CUDA, GPU, transformer, attention, performance optimization}
 
 
 \maketitle
 
-\section{Section}
+\section{Introduction}
 
-Refer to \verb|acmart.pdf| \cite{veytsmanlatex} (\url{https://www.ctan.org/pkg/acmart}, \url{http://www.acm.org/publications/proceedings-template}) for additional examples and instructions.
+A transformer block does the same small calculation for each piece if text (called a token) at the same time, since they are processed independently, it is feasible to implement and paralellize on GPUs. In this work we studied one pre-LayerNorm GPT-2 style transformer block (causal/decoder-only).
+The Figure 1 shows its forward pass
+This work had three phases, in first phase we wrote a straightforward base CUDA kernel (V1) for each operation, in Phase 2 we made the whole pipeline faster using CUDA streams and asynchronous transfers, and then in the phase 3 we wrote an optimized version (V2) of each kernel.
+
+\section{Experimental Setup}
+\textbf{Hardware and Software} NVIDIA GeForce RTX 3070 (Ampere, compute capability 8.6, 46 SMs, 8 GB, approximately 448 GB/s memory bandwidth, 4 MB L2), AMD Ryzen 7 3700X CPU, 32 GB RAM, Arch Linux, CUDA 13.5, GCC 16.2, Release build (-O3, sm\_86).
+
 
 \subsection{Subsection}
 
