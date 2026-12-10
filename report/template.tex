@@ -4,7 +4,10 @@
 
 
 \usepackage{booktabs} % For formal tables
+\usepackage{pgfplots}
 
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{positioning,arrows.meta}
 
 
 
@@ -43,6 +46,64 @@ This work had three phases, in first phase we wrote a straightforward base CUDA 
 
 \section{Experimental Setup}
 \textbf{Hardware and Software} NVIDIA GeForce RTX 3070 (Ampere, compute capability 8.6, 46 SMs, 8 GB, approximately 448 GB/s memory bandwidth, 4 MB L2), AMD Ryzen 7 3700X CPU, 32 GB RAM, Arch Linux, CUDA 13.5, GCC 16.2, Release build (-O3, sm\_86).
+\textbf{Problem size} We have used the default parameters: batch (B) = 8, sequence length (T) = 128, model width (C) = 256, number of heads (NH) = 4, head size (HS) = 64 (this gives B*T= 1024 token rows).
+\textbf{Correctness} All versions of the kernels were tested against a CPU reference implementation, and the results were verified to be correct within a tolerance of $10^{-3}$ and $10^{-4}$ for the residual. The complete pipeline is tested with a tolerance of $2 \times 10^{-2}$, since there are rounding errors that propagate across the chained operations.
+\textbf{Performance Measurement} The execution time of the kernels was measured using CUDA events, and report the median of 7 rounds of 200 launches and the whole pipeline was measured with the median of 7 runs, each run with 10 forward passes after one untimed warm-up pass. To compare kernels we also measured the effective bandwith (which is the amount of data read/written divided by the execution time).
+
+%======= Figure 1 =======
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=0.22cm,
+  every node/.style={font=\scriptsize},
+  own/.style={draw, fill=black!15, rounded corners=1pt, minimum height=0.55cm, minimum width=1.05cm, align=center},
+  blas/.style={draw, dashed, rounded corners=1pt, minimum height=0.55cm, minimum width=1.05cm, align=center},
+  add/.style={draw, circle, inner sep=0.5pt, fill=black!15},
+  >={Stealth[length=1.6mm]}]
+  \node (x) {$x$};
+  \node[own, right=of x] (ln1) {LayerNorm};
+  \node[blas, right=of ln1] (qkv) {QKV\\proj.};
+  \node[own, right=of qkv] (att) {Attention\\(+Softmax)};
+  \node[blas, right=of att] (proj) {Out\\proj.};
+  \node[add, right=of proj] (r1) {$+$};
+  \draw[->] (x) -- (ln1); \draw[->] (ln1) -- (qkv); \draw[->] (qkv) -- (att);
+  \draw[->] (att) -- (proj); \draw[->] (proj) -- (r1);
+  \draw[->] (x.north) -- ++(0,0.42) -| (r1.north);
+
+  \node[own, below=0.75cm of ln1] (ln2) {LayerNorm};
+  \node[blas, right=of ln2] (f1) {FFN\\linear 1};
+  \node[own, right=of f1] (gelu) {GELU};
+  \node[blas, right=of gelu] (f2) {FFN\\linear 2};
+  \node[add, right=of f2] (r2) {$+$};
+  \node[right=0.2cm of r2] (y) {$y$};
+  \draw[->] (r1.south) -- ++(0,-0.3) -| (ln2.north);
+  \draw[->] (ln2) -- (f1); \draw[->] (f1) -- (gelu); \draw[->] (gelu) -- (f2);
+  \draw[->] (f2) -- (r2); \draw[->] (r2) -- (y);
+  \draw[->] (r1.south) -- (r2.north);
+\end{tikzpicture}
+\caption{Forward pass of the transformer block, (The shaded boxes represent this work CUDA kernels, the dashed boxes are cuBLAS matrix multiplications).}
+\label{fig:pipeline}
+\end{figure}
+
+%========= End Figure 1 ===================
+
+
+\section{Straightforward CUDA Implementations}
+The initial kernel implementations use the simplest parallel decomposition:
+\begin{itemize}
+\item \textbf{GELU and Residual:} one thread per element, with 256 threads per block.
+\item \textbf{LayerNorm and Softmax:} one thread per row, and each thread walks on its row in sequence, with three passes over the data (max or mean, then sum or variance and then the normalization).
+\item \textbf{Attention:} one thread per (batch, head and query) with 8 threads per block, and each thread computes all of its scores into the shared memory, then runs a three-pass softmax and then adds the weighted values directly into the output in global memory.
+\end{itemize}
+
+All of these kernels are correct, but the last three use the GPU in a suboptimal way, since with one thread per row LayerNorm only launches 1024 threads (8 blocks for 46 SMs) and Softmax only 4096 threads,
+also the neighboring threads read addresses from one whole row apart which means that the loads of a warp are not coalesced (which slows down the memory access).
+The attention kernel had three flaws, each block of 8 threads fill only a quarter of a warp, every thread readed all of the keys from the global memory repeatedly and the output accumulator was located in the global memory, so every access used to cost 64 extra read--modify--write (RMW) operations.
+
+
+\section{Pipeline Optimization}
+The original pipeline used to run everything on the default stream and used blocking copies, in the streamed version the batch is splitted into N chunks of B/N sequences, and each chunk is placed on its own stream with its cuBLAS handle (required for cuBLAS to work).
 
 
 \subsection{Subsection}
