@@ -10,7 +10,6 @@
 \usetikzlibrary{positioning,arrows.meta}
 
 
-
 \begin{document}
 \title{GPU-Accelerated Transformer Inference in CUDA}
 
@@ -18,16 +17,16 @@
 \author{Pedro Marteleira}
 \email{p211175@campus.fct.unl.pt}
 
-\author{Firstname Lastname}
-\email{email@domain.com}
+\author{Miguel Lança}
+\email{p213405@campus.fct.unl.pt}
 
 
 \begin{abstract}
-In this work, we optimized the five custom operation of a GPT-2 style transformer block foward pass (LayerNorm, causal self-
-attention, Softmax, residual addition and GELU), initially as very straightfoward CUDA kernels, and then as optimized versions.
-The optimized Layer-Norm, Softmax and attention kernels are around 12–14× faster than the straightfoward implementations, mainly because they distribute the reduction into many threads that colaborate on each others and read memory in a unified/coalesced way,
-while the element-wise kernels (GELU and residual addition) only gained about ~7\% speedup due to the memory bandwidth limit, and splitting the complete block into two CUDA streams "hides" the most host-device memory transfers.
-The final pipeline that executes in 0.39ms is ~4.6x faster than the straightfoward implementation and about 1500x faster than the original CPU single-threaded reference.
+In this work, we optimized the five custom operations of a GPT-2 style transformer block forward pass (LayerNorm, causal self-
+attention, Softmax, residual addition and GELU), initially as very straightforward CUDA kernels, and then as optimized versions.
+The optimized Layer-Norm, Softmax and attention kernels are around 12--14$\times$ faster than the straightforward implementations, mainly because they distribute the reduction over many threads that collaborate with each other and read memory in a unified/coalesced way,
+while the element-wise kernels (GELU and residual addition) only gained about 7\% speedup due to the memory bandwidth limit, and splitting the complete block into two CUDA streams "hides" most of the host--device memory transfers.
+The final pipeline that executes in 0.39ms is about ~4.6x faster than the straightforward implementation and about 1500x faster than the original CPU single-threaded reference.
 \end{abstract}
 
 % We no longer use \terms command
@@ -40,9 +39,13 @@ The final pipeline that executes in 0.39ms is ~4.6x faster than the straightfowa
 
 \section{Introduction}
 
-A transformer block does the same small calculation for each piece if text (called a token) at the same time, since they are processed independently, it is feasible to implement and paralellize on GPUs. In this work we studied one pre-LayerNorm GPT-2 style transformer block (causal/decoder-only).
+A transformer block does the same small calculation for each piece of text (called a token) at the same time, since they are processed independently, it is feasible to implement and parallelize on GPUs. In this work we studied one pre-LayerNorm GPT-2 style transformer block (causal/decoder-only).
 The Figure 1 shows its forward pass
-This work had three phases, in first phase we wrote a straightforward base CUDA kernel (V1) for each operation, in Phase 2 we made the whole pipeline faster using CUDA streams and asynchronous transfers, and then in the phase 3 we wrote an optimized version (V2) of each kernel.
+This work had three phases, in the first phase we wrote a straightforward base CUDA kernel (V1) for each operation, in Phase 2 we made the whole pipeline faster using CUDA streams and asynchronous transfers, and then in the phase 3 we wrote an optimized version (V2) of each kernel.
+
+We describe Phase 3 before Phase 2 because the pipeline results use
+the V2 kernels.
+
 
 \section{Experimental Setup}
 \textbf{Hardware and Software} NVIDIA GeForce RTX 3070 (Ampere, compute capability 8.6, 46 SMs, 8 GB, approximately 448 GB/s memory bandwidth, 4 MB L2), AMD Ryzen 7 3700X CPU, 32 GB RAM, Arch Linux, CUDA 13.5, GCC 16.2, Release build (-O3, sm\_86).
@@ -89,7 +92,7 @@ This work had three phases, in first phase we wrote a straightforward base CUDA 
 %========= End Figure 1 ===================
 
 
-\section{Straightforward CUDA Implementations}
+\section{Phase 1: Base Cuda Kernels}
 The initial kernel implementations use the simplest parallel decomposition:
 \begin{itemize}
 \item \textbf{GELU and Residual:} one thread per element, with 256 threads per block.
@@ -102,66 +105,194 @@ also the neighboring threads read addresses from one whole row apart which means
 The attention kernel had three flaws, each block of 8 threads fill only a quarter of a warp, every thread readed all of the keys from the global memory repeatedly and the output accumulator was located in the global memory, so every access used to cost 64 extra read--modify--write (RMW) operations.
 
 
-\section{Pipeline Optimization}
-The original pipeline used to run everything on the default stream and used blocking copies, in the streamed version the batch is splitted into N chunks of B/N sequences, and each chunk is placed on its own stream with its cuBLAS handle (required for cuBLAS to work).
+\section{Phase 3: Kernel Optimization}
 
 
-\subsection{Subsection}
-
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Sed aliquam nisl turpis, sit amet mollis leo accumsan vel.
-Donec semper turpis dui, a porttitor lorem tincidunt id.
-Phasellus gravida, purus non faucibus euismod, lectus tortor maximus elit, vestibulum lobortis purus turpis non urna.
-Fusce feugiat lectus ut massa molestie, non interdum augue porta.
-Nunc dapibus odio nec neque cursus, ut lacinia velit rutrum.
-Duis tempor nulla velit, sed pellentesque nunc imperdiet ut.
-Phasellus eget hendrerit neque.
-Suspendisse aliquet nulla id sem aliquam aliquam sed a orci.
-Duis sem est, hendrerit nec porttitor sit amet, maximus sed nulla.
-Suspendisse et dictum massa.
-Morbi non diam nec orci sodales eleifend.
-Etiam eget finibus purus, a malesuada ipsum.
-Nullam ac nisi nec elit faucibus aliquet.
-Nulla feugiat velit sed sodales eleifend.
-Donec orci nulla, viverra et mi in, sagittis egestas urna.
-
-
-
-\subsubsection{Subsubsection}
-
-Integer eleifend quam et odio iaculis, at elementum augue aliquam.
-Ut eu nibh nec urna finibus semper fermentum id purus.
-Aliquam eu sollicitudin libero.
-Cras viverra elit congue erat pulvinar, vitae vehicula tortor interdum.
-Aliquam commodo mi sapien, ullamcorper egestas velit tempor nec.
-Quisque sapien velit, fringilla non vulputate nec, lacinia in dui.
-Nam vestibulum volutpat ante, eu sodales enim tincidunt vel.
-Ut mollis elit quis bibendum eleifend.
-In laoreet tortor non odio ultrices mollis.
-Curabitur volutpat et risus quis fermentum.
-Morbi laoreet ligula eget orci consectetur, in dictum ipsum efficitur.
-Mauris nec neque ultricies, efficitur elit id, hendrerit nibh.
-Interdum et malesuada fames ac ante ipsum primis in faucibus.
+%======= Table 1 =======
+\begin{table}[t]
+\centering
+\caption{Kernel time (median) and effective bandwidth. Peak DRAM bandwidth is $\approx$448\,GB/s.}
+\label{tab:kernels}
+\begin{tabular}{lccccc}
+\toprule
+ & \multicolumn{2}{c}{Time (ms)} & & \multicolumn{2}{c}{Eff. BW (GB/s)} \\
+Kernel & V1 & V2 & Speedup & V1 & V2 \\
+\midrule
+GELU      & 0.0242 & 0.0228 & 1.06$\times$ & 347 & 368 \\
+Residual  & 0.0354 & 0.0329 & 1.08$\times$ & 355 & 382 \\
+LayerNorm & 0.0867 & 0.0062 & 14.0$\times$ & 24  & 338 \\
+Softmax   & 0.0837 & 0.0071 & 11.8$\times$ & 50  & 591$^{*}$ \\
+Attention & 1.1474 & 0.0795 & 14.4$\times$ & --  & -- \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+{\footnotesize $^{*}$Above the DRAM peak: the 4\,MB working set stays in L2 between launches.}
+\end{table}
 
 
 
-\paragraph{Paragraph}
+Table~\ref{tab:kernels} and Figure~\ref{fig:kernels} compare V1 and V2. Table~\ref{tab:blocks} has the block sizes we varied to determine the best launch configuration for each V2.
 
-Nulla scelerisque id lectus a luctus.
-Curabitur quis dolor maximus, maximus erat ut, placerat justo.
-Donec auctor purus a lacus molestie maximus.
-Etiam porta ligula a quam mollis efficitur.
-Quisque vel sapien iaculis, pellentesque lorem nec, hendrerit lectus.
-Vestibulum egestas congue euismod.
-Praesent a tristique massa.
-Aliquam eget ante elit.
-Phasellus eget metus mi.
-Fusce nec rutrum mi.
-Pellentesque eu congue mi.
-Fusce eu ullamcorper est.
+\subsection{GELU and Residual Addition}
+In V2, each thread loads and stores 16 bytes (4 elements) using \texttt{float4}. The remaining elements are processed in a short scalar loop.
 
+Reducing the number of memory operations 4-fold has very little effect on performance, increasing it by only 6--8\%. As shown in Table~\ref{tab:kernels}, V1 already achieves approximately 350\,GB/s, or 78\% of peak memory bandwidth. Therefore, these kernels are limited by memory bandwidth, not by the number of instructions executed. Increasing the width of loads and stores increases the kernels' memory bandwidth utilization to 82--85\% of peak. Increasing the block size has negligible effect on performance (Table~\ref{tab:blocks}).
+
+%======= Figure 2 =======
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=6pt, width=\columnwidth, height=4.6cm,
+  ymode=log, log origin=infty,
+  ylabel={Time (ms, log scale)},
+  symbolic x coords={GELU,Residual,LayerNorm,Softmax,Attention},
+  xtick=data, x tick label style={font=\scriptsize},
+  y tick label style={font=\scriptsize}, ylabel style={font=\scriptsize},
+  legend style={font=\scriptsize, at={(0.03,0.97)}, anchor=north west, legend columns=2},
+  enlarge x limits=0.15]
+\addplot[fill=black!25] coordinates {(GELU,0.0242) (Residual,0.0354) (LayerNorm,0.0867) (Softmax,0.0837) (Attention,1.1474)};
+\addplot[fill=black!80] coordinates {(GELU,0.0228) (Residual,0.0329) (LayerNorm,0.0062) (Softmax,0.0071) (Attention,0.0795)};
+\legend{V1 (base), V2 (optimized)}
+\end{axis}
+\end{tikzpicture}
+\caption{Run time of each kernel, base vs.\ optimized.}
+\label{fig:kernels}
+\end{figure}
+
+%======= Table 2 =======
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\caption{V2 block-size sweep (ms). For attention, block size = TILE (queries per block = keys per shared-memory tile).}
+\label{tab:blocks}
+\begin{tabular}{lcccccccc}
+\toprule
+Kernel & 8 & 16 & 32 & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+GELU      &       &       & .0238 & .0230 & .0228 & \textbf{.0228} & .0229 & .0232 \\
+Residual  &       &       & .0350 & .0330 & .0329 & \textbf{.0329} & .0330 & .0330 \\
+LayerNorm &       &       & .0085 & .0065 & \textbf{.0062} & .0085 & .0142 & .0340 \\
+Softmax   &       &       & .0110 & .0075 & .0071 & .0072 & \textbf{.0071} & .0080 \\
+Attention & .2344 & .1485 & .1009 & \textbf{.0795} & n/a & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{LayerNorm}
+V2 uses one block of 128 threads per row to read the row with a stride of 128 to coalesce the loads.
+Each warp uses \texttt{\_\_shfl\_xor\_sync} to sum its values. Each warp then writes one of these sums to shared memory, and the first warp adds them together.
+It's best to calculate the mean first, and then the variance for numerical stability. On the second pass to calculate the variance, the rows are read from L1 or L2 cache, not from DRAM.
+Increasing the number of blocks to 1024, instead of 8, increases the effective bandwidth from 24 to 338\,GB/s, a 14x speedup.
+Using $C = 256$, 128 threads per block gives the best performance. Increasing the block size beyond 128 doesn't improve performance: with 1024 threads, 768 of them have no channel to process but still take part in every synchronization. Using 1024 threads is 5 times slower.
+
+
+\subsection{Softmax}
+V2 uses one warp per row to compute softmax online, as described by Milakov and Gimelshein~\cite{milakov2018online}. Each lane in the warp keeps the running maximum $m$ and sum $s$. If $m$ increases, $s$ is scaled by $e^{m_{old} - m_{new}}$. The $m$ and $s$ values from all the lanes are then combined using warp shuffles to find the overall maximum and sum in one pass through the input instead of two passes as in V1. In the second pass, each element is written out as $e^{x-m}/s$. In total, V2 makes two reads and one write per element, as compared to three reads and two writes for V1. All accesses are coalesced, and no shared memory or \texttt{\_\_syncthreads} is required. We use the \texttt{\_\_expf} function, which is accurate enough for our purposes. Changing the block size from 128 to 512 threads has little effect on performance.
+
+
+\subsection{Attention}
+The optimized kernel combines shared-memory tiling with the online softmax, following the idea of FlashAttention~\cite{dao2022flashattention}:
+
+\begin{itemize}
+\item Each block handles a tile of TILE$\,=64$ queries of one (batch, head), with one thread per query. Each thread keeps its query vector (already multiplied by $1/\sqrt{HS}$) in registers.
+\item The block loops over tiles of 64 keys. All threads load the $K$ and $V$ tiles into shared memory together ($2 \times 16$\,KB), and all 64 queries of the block reuse them. This divides the global traffic for $K$ and $V$ by the tile size.
+\item In the inner loop, all threads read the same \texttt{k\_tile[j][s]} element at the same time. Shared memory broadcasts it, so there are no bank conflicts.
+\item The scores are never stored. An online softmax keeps a running max, a running sum and a 64-element output accumulator in registers. Each score is used as soon as it is computed, and the output is written once at the end.
+\item Because of the causal mask, a block stops after the key tile that contains its last query. Tiles of future keys are never loaded.
+\end{itemize}
+
+Overall, these changes speed up execution 14.4 times. Part of this gain comes from the tile size: as shown in Table~\ref{tab:blocks}, larger tiles greatly reduce the time to run the kernel. From 8 to 64, the time is reduced by $3\times$.
+Using larger tiles increases the amount of reuse of each tile loaded into shared memory, and allows full warps to be executed rather than partial warps. Increasing the tile size to 128 would use 64\,KB of shared memory to hold the two tiles, which exceeds the 48\,KB limit. At this point the main limitation of the kernel is low occupancy. With TILE$\,=64$, there are only 64 blocks of 64 threads in the grid, or approximately one block per multiprocessor.
+Each thread also uses a large number of registers to hold the 128 floats of the query and the accumulator.
+
+
+\section{Phase 2: Pipeline Optimization}
+
+
+The original implementation did everything on the default stream using blocking copies. In our streamed version the batch is divided into $N$ chunks of $B/N$ sequences. Each chunk is processed on its own CUDA stream using its own cuBLAS handle. Within each stream the input chunk is first copied asynchronously (\texttt{cudaMemcpyAsync}) from pinned host memory. Then the whole block runs on that chunk, including the Q/K/V split (\texttt{cudaMemcpy2DAsync}). Finally the output chunk is copied back. Since the sequences in a batch are independent, one stream can be doing a copy while another is computing.
+
+%======= Figure 3 =======
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=4.2cm,
+  xlabel={Number of streams (0 = default stream)}, ylabel={Time (ms)},
+  xtick={0,1,2,3,4,8}, ymin=0.3, ymax=0.55,
+  x tick label style={font=\scriptsize}, y tick label style={font=\scriptsize},
+  xlabel style={font=\scriptsize}, ylabel style={font=\scriptsize},
+  legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west}]
+\addplot+[mark=*] coordinates {(0,0.473) (1,0.464) (2,0.392) (3,0.403) (4,0.433) (8,0.510)};
+\addplot+[mark=square*] coordinates {(0,0.366) (1,0.366) (2,0.364) (3,0.375) (4,0.409) (8,0.472)};
+\legend{With H2D/D2H copies, Compute only}
+\end{axis}
+\end{tikzpicture}
+\caption{V2 pipeline time against the number of streams.}
+\label{fig:streams}
+\end{figure}
+
+Figure~\ref{fig:streams} shows the V2 pipeline with and without the data transfers. Using 2 streams reduces the time to do the pipeline from 0.473 to 0.392\,ms ($-17\%$). This saving comes from hiding the transfers behind computation: the visible copy overhead drops from 0.107\,ms to 0.028\,ms.
+
+From 0 to 2 streams, the time to do the computation on the GPU doesn't change (0.364 to 0.366\,ms).
+
+Adding more streams to process additional chunks in parallel doesn't increase the GPU's throughput. In fact it decreases it. With 8 streams the time to do the computation increases to 0.472\,ms. There are approximately 13 operations per stream that have to be launched to process each chunk, and the smaller the chunk the less work each operation has to do.
+
+The V1 pipeline is unable to get any benefit from using streams (1.81 to 1.85\,ms). The attention kernel in that implementation takes approximately 1.15\,ms to execute, so the time to do the copies is negligible.
+
+
+\section{Overall Results and Discussion}
+Table 3 summarizes the full forward pass, including transfers. The
+optimized kernels give the biggest improvement (3.8$\times$ over the V1
+pipeline). Streams add another 1.2$\times$, for a total of 4.6$\times$.
+
+
+%======= Table 3 =======
+\begin{table}[!htb]
+\centering
+\caption{End-to-end forward pass, including H2D/D2H copies.}
+\label{tab:summary}
+\begin{tabular}{lcc}
+\toprule
+Configuration & Time (ms) & Speedup vs.\ CPU \\
+\midrule
+CPU reference (1 thread)   & 586.7 & 1$\times$ \\
+GPU V1, default stream     & 1.811 & 324$\times$ \\
+GPU V2, default stream     & 0.473 & 1240$\times$ \\
+\textbf{GPU V2, 2 streams} & \textbf{0.392} & \textbf{1497$\times$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Where the time goes.}
+We estimate kernel execution time, in isolation, to determine their cost within the pipeline. In version 1 kernels account for 1.36\,ms of the 1.73\,ms of compute time, or about 79\%, and attention alone takes two thirds of the total compute time.
+
+In version 2 kernels account for 0.13\,ms of the 0.366\,ms of compute time, or 36\%. At this point most of the time is spent in the cuBLAS GEMMs and copying Q, K and V. Using Amdahl's law we can see it would be of little benefit to make the kernels any faster.
+
+Combining operations would be more beneficial. For example, the attention kernel could read Q, K and V directly from the interleaved QKV buffer, eliminating the 3 copies. GELU could also be combined with the first FFN matrix multiply.
+
+\paragraph{Limitations.}
+Limitations of this work include not using hardware counters to collect other metrics, such as load and store efficiency and occupancy, with Nsight Compute.
+The attention kernel also has limitations. At compile time $HS$ must be set to 64, and $T$ can be at most 256. Results are for one GPU and problem size.
+
+\section{Conclusion}
+The original kernels were correct but slow. More parallelism was needed to speed up the reductions and attention calculations. Using one thread per row or query resulted in very inefficient memory accesses. Using cooperating threads to do the reductions, along with other changes, increased the speed of these kernels 12 to 14 times.
+
+The element-wise kernels were already limited by memory bandwidth and saw very little improvement, about 7\%.
+Using two streams to overlap data transfers with computation reduced the time to execute the final block to 0.392\,ms. Together with the optimized kernels, this is a 4.6 times improvement over the original implementation on the GPU.
+
+At this point, most of the time was spent in the vendor supplied matrix multiplication routines and moving data between kernels.
 
 \bibliographystyle{acm}
 \bibliography{refs}
+
+\section*{Acknowledgements}
+This work was done in the context of the course Parallel Computing at NOVA FCT. We used AI tools, specifically GitHub Copilot and Claude, which assisted in code generation, optimization and report writing.
+
+\section*{Individual Contributions}
+Both members worked on different phases of the project, namely the implementation of the base (V1) and optimized (V2) kernels, the streamed pipeline, the tests and all performance measurement and the writing of this report.
+Work division: Miguel Lança(30\%)  and Pedro Marteleira(70\%).
+
 
 \end{document}
